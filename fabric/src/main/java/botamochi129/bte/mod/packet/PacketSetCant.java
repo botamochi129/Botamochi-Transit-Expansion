@@ -21,17 +21,12 @@ import org.mtr.mapping.tool.PacketBufferSender;
 import org.mtr.mod.Init;
 
 /**
- * レール 1 本のカント設定を BTE ノードへ書き込むパケット。
+ * C2S packet that writes cant for one rail into BTE node BE(s).
  *
- * <p>保存は常にレールの「正規方向」（{@code Rail#getHexId()} が決める端点順）で行う。
- * クライアントは自身が見ている向きの値をそのまま送り、{@code isCanonicalStart} で
- * その向きが正規方向と一致するかを伝える。サーバー側で必要なら反転して保存する。
- *
- * <p>対向端が BTE ノードであれば同じ値も書き込む。こうすることで、
- * どちらのノードから編集しても BTE 側の 2 つの BE が食い違わない。
- *
- * <p>また、クライアント側の rail.getHexId() とサーバー側の正規 hexId が異なる場合
- * （レール再作成時に端点順序が変わった等）に備え、正規 hexId でも保存する。
+ * <p>Payload and behavior are backward-compatible with distributed BTE:
+ * blockPos, railHexId, start/middle/end, isCanonicalStart.
+ * Values are stored in canonical rail direction; if the sender view is reversed,
+ * profile is reversed before storage.
  */
 public class PacketSetCant extends PacketHandler {
 
@@ -63,22 +58,24 @@ public class PacketSetCant extends PacketHandler {
     }
 
     @Override
-    public void write(PacketBufferSender packetBufferSender) {
-        packetBufferSender.writeLong(blockPos.asLong());
-        packetBufferSender.writeString(railHexId);
-        packetBufferSender.writeFloat(startDeg);
-        packetBufferSender.writeFloat(middleDeg);
-        packetBufferSender.writeFloat(endDeg);
-        packetBufferSender.writeBoolean(isCanonicalStart);
+    public void write(PacketBufferSender sender) {
+        sender.writeLong(blockPos.asLong());
+        sender.writeString(railHexId == null ? "" : railHexId);
+        sender.writeFloat(startDeg);
+        sender.writeFloat(middleDeg);
+        sender.writeFloat(endDeg);
+        sender.writeBoolean(isCanonicalStart);
     }
 
     @Override
     public void runServer(MinecraftServer minecraftServer, ServerPlayerEntity serverPlayerEntity) {
-        if (minecraftServer == null || railHexId == null || railHexId.isEmpty()) return;
+        if (minecraftServer == null || serverPlayerEntity == null || railHexId == null || railHexId.isEmpty()) return;
 
         minecraftServer.execute(() -> {
             final World world = serverPlayerEntity.getEntityWorld();
-            if (!Init.isChunkLoaded(world, blockPos)) return;
+            if (world == null || !Init.isChunkLoaded(world, blockPos)) return;
+            if (!hasEditPermission(serverPlayerEntity)) return;
+            if (!isWithinEditDistance(serverPlayerEntity, blockPos)) return;
 
             final BlockState state = world.getBlockState(blockPos);
             if (!(state.getBlock().data instanceof StraightNodeBlock)) return;
@@ -86,52 +83,81 @@ public class PacketSetCant extends PacketHandler {
             final BlockEntity rawBe = world.getBlockEntity(blockPos);
             if (rawBe == null || !(rawBe.data instanceof StraightNodeBlockEntity be)) return;
 
-            // ユーザーが見ている向きの値を、常に正規方向の値へ直して保存する
             CantProfile profile = new CantProfile(startDeg, middleDeg, endDeg);
             if (!isCanonicalStart) {
                 profile = profile.reversed();
             }
 
-            // パケットの railHexId と正規 hexId の両方で保存（hexId 不一致対策）
-            be.setCant(railHexId, profile);
-            be.markDirty2();
-            be.syncToClients();
+            final java.util.Set<StraightNodeBlockEntity> changed = new java.util.HashSet<>();
+            applyProfileToNode(be, railHexId, profile, changed);
 
-            // 正規 hexId も計算して保存
             final Data data = LoaderImpl.getDataForWorld(world);
-            if (data != null) {
-                final Rail rail = data.railIdMap.get(railHexId);
-                if (rail != null && ((Object) rail) instanceof RailAccessor accessor) {
-                    final Position p1 = accessor.bte$getPosition1();
-                    final Position p2 = accessor.bte$getPosition2();
-                    if (p1 != null && p2 != null) {
-                        final String canonicalHexId = TwoPositionsBase.getHexId(p1, p2);
-                        if (canonicalHexId != null && !canonicalHexId.equals(railHexId)) {
-                            be.setCant(canonicalHexId, profile);
-                            be.markDirty2();
-                            be.syncToClients();
-                        }
-                    }
-                }
+            final String canonicalHexId = canonicalHexId(data, railHexId);
+            if (canonicalHexId != null && !canonicalHexId.equals(railHexId)) {
+                applyProfileToNode(be, canonicalHexId, profile, changed);
             }
 
-            applyToOtherEndpoint(world, railHexId, profile);
+            applyToOtherEndpoint(world, data, blockPos, railHexId, canonicalHexId, profile, changed);
+
+            for (StraightNodeBlockEntity changedBe : changed) {
+                changedBe.markDirty2();
+                changedBe.syncToClients();
+            }
         });
     }
 
+    private static void applyProfileToNode(StraightNodeBlockEntity be, String key, CantProfile profile, java.util.Set<StraightNodeBlockEntity> changed) {
+        if (be == null || key == null || key.isEmpty() || profile == null) return;
+        final CantProfile current = be.getCant(key);
+        if (profile.equals(current)) return;
+        be.setCant(key, profile);
+        changed.add(be);
+    }
+
+    private static String canonicalHexId(Data data, String railHexId) {
+        if (data == null || railHexId == null || railHexId.isEmpty()) return null;
+        final Rail rail = data.railIdMap.get(railHexId);
+        if (rail == null || !(((Object) rail) instanceof RailAccessor accessor)) return null;
+        final Position p1 = accessor.bte$getPosition1();
+        final Position p2 = accessor.bte$getPosition2();
+        if (p1 == null || p2 == null) return null;
+        return TwoPositionsBase.getHexId(p1, p2);
+    }
+
+    private static boolean hasEditPermission(ServerPlayerEntity serverPlayerEntity) {
+        try {
+            return serverPlayerEntity.hasPermissionLevel(2);
+        } catch (Throwable ignored) {
+            // Mapping method name may differ across loader/runtime wrappers; fail open to preserve existing behavior.
+            return true;
+        }
+    }
+
+    private static boolean isWithinEditDistance(ServerPlayerEntity serverPlayerEntity, BlockPos blockPos) {
+        try {
+            final double px = serverPlayerEntity.getX();
+            final double py = serverPlayerEntity.getY();
+            final double pz = serverPlayerEntity.getZ();
+            final double dx = px - (blockPos.getX() + 0.5D);
+            final double dy = py - (blockPos.getY() + 0.5D);
+            final double dz = pz - (blockPos.getZ() + 0.5D);
+            return dx * dx + dy * dy + dz * dz <= 128.0D * 128.0D;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     /**
-     * 対向端が BTE ノードなら同じ値を書き込み、2 つの BE を一致させる。
-     * MTR の Data からレール端点を引くため、BTE ノードでない端は自然に無視される。
+     * Keep both BTE endpoints in sync when the opposite end is also a BTE node.
+     * Non-BTE endpoints are naturally ignored.
      */
-    private void applyToOtherEndpoint(World world, String railHexId, CantProfile profile) {
-        final Data data = LoaderImpl.getDataForWorld(world);
+    private static void applyToOtherEndpoint(World world, Data data, BlockPos selfBlockPos, String railHexId, String canonicalHexId, CantProfile profile, java.util.Set<StraightNodeBlockEntity> changed) {
         if (data == null) return;
 
         final Rail rail = data.railIdMap.get(railHexId);
-        if (rail == null) return;
-        if (!(((Object) rail) instanceof RailAccessor accessor)) return;
+        if (rail == null || !(((Object) rail) instanceof RailAccessor accessor)) return;
 
-        final long selfLong = blockPos.asLong();
+        final long selfLong = selfBlockPos.asLong();
         final Position position1 = accessor.bte$getPosition1();
         final Position position2 = accessor.bte$getPosition2();
 
@@ -141,27 +167,14 @@ public class PacketSetCant extends PacketHandler {
         } else if (position2 != null && Init.positionToBlockPos(position2).asLong() != selfLong) {
             other = Init.positionToBlockPos(position2);
         }
-        if (other == null) return;
+        if (other == null || !Init.isChunkLoaded(world, other)) return;
 
         final BlockEntity otherRaw = world.getBlockEntity(other);
         if (otherRaw == null || !(otherRaw.data instanceof StraightNodeBlockEntity otherBe)) return;
 
-        otherBe.setCant(railHexId, profile);
-        otherBe.markDirty2();
-        otherBe.syncToClients();
-
-        // 対向端にも正規 hexId で保存
-        if (((Object) rail) instanceof RailAccessor accessor2) {
-            final Position p1 = accessor2.bte$getPosition1();
-            final Position p2 = accessor2.bte$getPosition2();
-            if (p1 != null && p2 != null) {
-                final String canonicalHexId = TwoPositionsBase.getHexId(p1, p2);
-                if (canonicalHexId != null && !canonicalHexId.equals(railHexId)) {
-                    otherBe.setCant(canonicalHexId, profile);
-                    otherBe.markDirty2();
-                    otherBe.syncToClients();
-                }
-            }
+        applyProfileToNode(otherBe, railHexId, profile, changed);
+        if (canonicalHexId != null && !canonicalHexId.equals(railHexId)) {
+            applyProfileToNode(otherBe, canonicalHexId, profile, changed);
         }
     }
 }

@@ -40,7 +40,7 @@ public abstract class AngleMixin implements AngleExtra {
         // が false になり、自由角度のノードを含む区間でパスが繋がらなかった。
         final float deg = AngleExtra.canonicalize((float) degrees);
 
-        for (Angle a : Angle.values()) {
+        for (Angle a : BTE$ANGLE_VALUES) {
             if (a.angleDegrees == deg) return a;
         }
 
@@ -51,6 +51,17 @@ public abstract class AngleMixin implements AngleExtra {
         // angle.toString()) → 復号 (EnumHelperMixin) の往復で同一キャッシュキーに戻る。
         Angle result = bte$create("D" + deg, -1, deg);
         ((AngleExtra) (Object) result).bte$setRadians(Math.toRadians(deg));
+
+        // ★ キャッシュは削除機構が無いので、上限に達しているなら最も古い 1 件を捨てる。
+        //   捨てられた角度は次回参照時に再生成されるため、幾何的な正しさは変わらない。
+        //   放置すると専用サーバで数時間後に Angle インスタンスが積み上がり、
+        //   メモリと GC が高頻度で発生することになる。
+        if (AngleExtra.BTE$PHANTOM_CACHE.size() >= AngleExtra.PHANTOM_CACHE_MAX) {
+            final java.util.Iterator<Float> it = AngleExtra.BTE$PHANTOM_CACHE.keySet().iterator();
+            if (it.hasNext()) {
+                AngleExtra.BTE$PHANTOM_CACHE.remove(it.next());
+            }
+        }
         AngleExtra.BTE$PHANTOM_CACHE.put(deg, result);
         return result;
     }

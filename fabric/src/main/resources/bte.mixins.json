@@ -12,7 +12,13 @@
     "mtr.RailGetAnglesMixin",
     "mtr.RailMathMixin",
     "mtr.RailSchemaAngleMixin",
-    "mtr.RailStartAngleMixin"
+    "mtr.RailStartAngleMixin",
+    "mtr.SidingSchemaManualEmergencyBrakeMixin",
+    "mtr.VehicleManualEmergencyBrakeMixin",
+    "mtr.VehicleExtraDataSchemaManualReverserMixin",
+    "mtr.VehicleExtraDataManualReverserMixin",
+    "mtr.VehicleManualReverserMixin",
+    "mtr.VehicleSchemaManualMotionMixin"
   ],
   "client": [
     "minecraft.CameraCantMixin",
@@ -22,7 +28,9 @@
     "mtr.RenderRailsMixin",
     "mtr.RenderVehiclesCantMixin",
     "mtr.RenderVehiclesConnectionCantMixin",
-    "mtr.RailWrapperMixin"
+    "mtr.RailWrapperMixin",
+    "mtr.SidingScreenManualEmergencyBrakeMixin",
+    "mtr.SavedRailScreenBaseAccessorMixin"
   ],
   "injectors": {
     "defaultRequire": 1

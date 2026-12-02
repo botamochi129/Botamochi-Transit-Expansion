@@ -27,5 +27,11 @@
   "gui.bte.angle_screen.cant_start": "Start",
   "gui.bte.angle_screen.cant_middle": "Middle",
   "gui.bte.angle_screen.cant_end": "End",
-  "gui.bte.angle_screen.cant_clear": "Clear"
+  "gui.bte.angle_screen.cant_clear": "Clear",
+
+  "key.categories.bte.manual": "Botamochi Transit Expansion: Manual Driving",
+  "key.bte.reverser.cut": "Reverser: Cut",
+  "key.bte.reverser.neutral": "Reverser: Neutral",
+  "key.bte.reverser.forward": "Reverser: Forward",
+  "key.bte.reverser.reverse": "Reverser: Reverse"
 }

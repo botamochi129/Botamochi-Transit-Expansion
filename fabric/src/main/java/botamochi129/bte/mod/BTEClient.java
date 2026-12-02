@@ -21,6 +21,7 @@ import java.util.Map;
 public class BTEClient {
     public static void initialize() {
         BTERegistryClient.setupPackets(new org.mtr.mapping.holder.Identifier(Constants.MOD_ID, "packets"));
+        ManualReverserKeyBindings.register();
         BTERegistryClient.registerBlockEntityRenderer(Blocks.STRAIGHT_NODE_BE, StraightNodeBlockEntityRenderer::new);
         BTERegistryClient.init();
 

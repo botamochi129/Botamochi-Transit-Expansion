@@ -192,12 +192,18 @@ public class RailCalculator {
     public static class Arc implements Shape {
         private final Vec2 center, start, end;
         private final double radius;
+        private final Double startTangentRad;
 
         public Arc(Vec2 center, Vec2 start, Vec2 end) {
+            this(center, start, end, null);
+        }
+
+        public Arc(Vec2 center, Vec2 start, Vec2 end, Double startTangentRad) {
             this.center = center;
             this.radius = center.distance(start);
             this.start = start;
             this.end = end;
+            this.startTangentRad = startTangentRad;
         }
 
         @Override
@@ -212,15 +218,32 @@ public class RailCalculator {
             Vec2 endRel = end.sub(center);
             double thetaEnd = Math.atan2(endRel.z, endRel.x);
 
-            // Do NOT fold deltaTheta into (-PI, PI]. That fold reflects the turn
-            // direction, so any arc needing more than 180 deg of turn became the
-            // mirrored arc: the path bulges the opposite way (up to 2r blocks off)
-            // while start point, end point and both tangents still match, so the
-            // error is invisible to endpoint checks. Long rails hit this because
-            // total turn = L / r * 180/PI exceeds 180 deg once L > PI * r.
-            // atan2 already yields thetaEnd - thetaStart in (-2PI, 2PI), which keeps
-            // the intended sign and magnitude.
             double deltaTheta = thetaEnd - thetaStart;
+
+            if (startTangentRad != null && Math.abs(r) >= PRECISION) {
+                double wantX = Math.cos(startTangentRad);
+                double wantZ = Math.sin(startTangentRad);
+                double bestDelta = deltaTheta;
+                double bestDot = -Double.MAX_VALUE;
+                for (int kWrap = -2; kWrap <= 2; kWrap++) {
+                    double cand = deltaTheta + kWrap * Math.PI * 2;
+                    if (Math.abs(cand) < PRECISION) continue;
+                    double sign = cand < 0 ? -1.0 : 1.0;
+                    // tangent at start: d/d(localDist) of arc position = sign * (-sin(thetaStart), cos(thetaStart))
+                    double tx = -Math.sin(thetaStart) * sign;
+                    double tz = Math.cos(thetaStart) * sign;
+                    double dot = tx * wantX + tz * wantZ;
+                    // Several turns have the same tangent direction. Keep the
+                    // shortest matching sweep; choosing the first wrapped value
+                    // adds one or more complete circles to an otherwise short arc.
+                    if (dot > bestDot + 1.0E-9
+                            || (Math.abs(dot - bestDot) <= 1.0E-9 && Math.abs(cand) < Math.abs(bestDelta))) {
+                        bestDot = dot;
+                        bestDelta = cand;
+                    }
+                }
+                deltaTheta = bestDelta;
+            }
 
             double tStart = thetaStart * r;
             double tEnd = tStart + deltaTheta * r;
@@ -309,37 +332,7 @@ public class RailCalculator {
                 Segment seg = new Segment(S, E);
                 return new Group(seg.toSection(), new Section());
             }
-
-            Line SE = new Line(S, E);
-
-            Vec2 vSE = E.sub(S);
-            Vec2 vSD = vSE.scale(1.0D / 4.0D);
-
-            Vec2 D = S.add(vSD);
-
-            Line l1 = SE.perpendicular(D);
-            Line l2 = SS1.perpendicular(S);
-            Vec2 O1 = l1.intersection(l2);
-
-            Vec2 vEF = vSD.scale(-1);
-            Vec2 F = E.add(vEF);
-
-            Line l3 = SE.perpendicular(F);
-            Line l4 = EE1.perpendicular(E);
-            Vec2 O2 = l3.intersection(l4);
-
-            if (l2.equals(l4)) {
-                return null;
-            }
-
-            if (O1 == null || O2 == null) {
-                return null;
-            }
-
-            Vec2 vSM = vSE.scale(1.0D / 2.0D);
-            Vec2 M = S.add(vSM);
-
-            return new Group(new Arc(O1, S, M).toSection(), new Arc(O2, M, E).toSection());
+            return twoArcSCurve(S, E, SS1, EE1, alpha, beta);
         }
 
         Vec2 M = SS1.intersection(EE1);
@@ -368,24 +361,15 @@ public class RailCalculator {
                 return null;
             }
 
-            Arc arc = new Arc(O, S, F);
+            Arc arc = new Arc(O, S, F, alpha);
             Segment seg = new Segment(F, E);
             return new Group(arc.toSection(), seg.toSection());
         } else if (diff < -PRECISION) {
-            Line p1 = EE1.perpendicular(E);
-
-            Vec2 vMF = vME.rotateDeg(-theta);
-            Vec2 F = M.add(vMF);
-            Line p2 = SS1.perpendicular(F);
-
-            Vec2 O = p1.intersection(p2);
-            if (O == null) {
-                return null;
-            }
-
-            Segment seg = new Segment(S, F);
-            Arc arc = new Arc(O, F, E);
-            return new Group(seg.toSection(), arc.toSection());
+            // S is farther from intersection M than E: the simple straight(S,F)+arc(F,E)
+            // construction places F between M and S, making the segment travel backward
+            // (opposite to start heading). That causes a reverse/cusp connection.
+            // Fall back to a two-arc S-curve which preserves both endpoint headings.
+            return twoArcSCurve(S, E, SS1, EE1, alpha, beta);
         } else {
             Line p1 = SS1.perpendicular(S);
             Line p2 = EE1.perpendicular(E);
@@ -394,10 +378,70 @@ public class RailCalculator {
                 return null;
             }
 
-            return new Group(new Arc(O, S, E).toSection(), new Section());
+            return new Group(new Arc(O, S, E, alpha).toSection(), new Section());
         }
     }
 
+
+
+    /** Creates a tangent-continuous pair of circular arcs through both endpoint tangents. */
+    private static Group twoArcSCurve(Vec2 S, Vec2 E, Line SS1, Line EE1, double startAngle, double endAngle) {
+        Vec2 chord = E.sub(S);
+        double chordLengthSquared = chord.x * chord.x + chord.z * chord.z;
+        if (chordLengthSquared < PRECISION * PRECISION) return null;
+
+        Vec2 t0 = new Vec2(Math.cos(startAngle), Math.sin(startAngle));
+        Vec2 t1 = new Vec2(Math.cos(endAngle), Math.sin(endAngle));
+        double a = 2.0D * (1.0D - (t0.x * t1.x + t0.z * t1.z));
+        double b = 2.0D * (chord.x * (t0.x + t1.x) + chord.z * (t0.z + t1.z));
+        double c = -chordLengthSquared;
+
+        double tangentDistance;
+        if (Math.abs(a) < 1.0E-8D) {
+            if (Math.abs(b) < 1.0E-8D) return null;
+            tangentDistance = -c / b;
+        } else {
+            double discriminant = b * b - 4.0D * a * c;
+            if (discriminant < 0 || !Double.isFinite(discriminant)) return null;
+            tangentDistance = (-b + Math.sqrt(discriminant)) / (2.0D * a);
+        }
+        if (!(tangentDistance >= 0) || !Double.isFinite(tangentDistance)) return null;
+
+        Vec2 middle = new Vec2(
+                (S.x + E.x + tangentDistance * (t0.x - t1.x)) * 0.5D,
+                (S.z + E.z + tangentDistance * (t0.z - t1.z)) * 0.5D
+        );
+
+        Line startNormal = SS1.perpendicular(S);
+        Line endNormal = EE1.perpendicular(E);
+        Line startBisector = new Line(S, middle).perpendicular(S.add(middle).scale(0.5D));
+        Line endBisector = new Line(middle, E).perpendicular(middle.add(E).scale(0.5D));
+        Vec2 c1 = startNormal.intersection(startBisector);
+        Vec2 c2 = endNormal.intersection(endBisector);
+        if (c1 == null || c2 == null) return null;
+
+        Vec2 tangent1 = tangent(c1, middle, tangentSign(c1, S, startAngle));
+        double middleAngle = Math.atan2(tangent1.z, tangent1.x);
+        Section first = new Arc(c1, S, middle, startAngle).toSection();
+        Section second = new Arc(c2, middle, E, middleAngle).toSection();
+        Vec2 endTangent = tangent(c2, E, second.reverseT ? -1.0D : 1.0D);
+        Vec2 desiredEnd = new Vec2(Math.cos(endAngle), Math.sin(endAngle));
+        if (endTangent.x * desiredEnd.x + endTangent.z * desiredEnd.z < 0.999D) return null;
+        Vec2 tangent2 = tangent(c2, middle, second.reverseT ? -1.0D : 1.0D);
+        if (tangent1.x * tangent2.x + tangent1.z * tangent2.z < 0.999D) return null;
+        return new Group(first, second);
+    }
+
+    private static double tangentSign(Vec2 center, Vec2 point, double desiredAngle) {
+        Vec2 positive = tangent(center, point, 1.0D);
+        double dot = positive.x * Math.cos(desiredAngle) + positive.z * Math.sin(desiredAngle);
+        return dot >= 0 ? 1.0D : -1.0D;
+    }
+
+    private static Vec2 tangent(Vec2 center, Vec2 point, double sign) {
+        double angle = Math.atan2(point.z - center.z, point.x - center.x);
+        return new Vec2(-Math.sin(angle) * sign, Math.cos(angle) * sign);
+    }
     public static Double calculateMaxRadiusAngle(double startX, double startZ, double endX, double endZ, double startAngle) {
         Vec2 S = new Vec2(startX, startZ);
         double alpha = startAngle;

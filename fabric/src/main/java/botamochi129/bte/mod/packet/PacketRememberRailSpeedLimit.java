@@ -65,7 +65,9 @@ public class PacketRememberRailSpeedLimit extends PacketHandler {
 
         minecraftServer.execute(() -> {
             final World world = serverPlayerEntity.getEntityWorld();
-            if (!Init.isChunkLoaded(world, blockPos)) return;
+            if (world == null || !Init.isChunkLoaded(world, blockPos)) return;
+            if (!hasEditPermission(serverPlayerEntity)) return;
+            if (!isWithinEditDistance(serverPlayerEntity, blockPos)) return;
 
             final BlockState state = world.getBlockState(blockPos);
             if (!(state.getBlock().data instanceof StraightNodeBlock)) return;
@@ -79,9 +81,36 @@ public class PacketRememberRailSpeedLimit extends PacketHandler {
                 be.forgetOriginalSpeedLimit(railHexId);
             } else if (existing == null) {
                 // 既に記録済みの場合は「2 回目以降の変更」なので元の既定値を上書きしない。
-                be.rememberOriginalSpeedLimit(railHexId, originalSpeedLimit1Kmh, originalSpeedLimit2Kmh);
+                final long s1 = Math.max(0L, originalSpeedLimit1Kmh);
+                final long s2 = Math.max(0L, originalSpeedLimit2Kmh);
+                if (Long.MAX_VALUE / 1000L >= s1 && Long.MAX_VALUE / 1000L >= s2) {
+                    be.rememberOriginalSpeedLimit(railHexId, s1, s2);
+                }
             }
             be.markDirty2();
         });
+    }
+
+
+    private static boolean hasEditPermission(ServerPlayerEntity serverPlayerEntity) {
+        try {
+            return serverPlayerEntity.hasPermissionLevel(2);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isWithinEditDistance(ServerPlayerEntity serverPlayerEntity, BlockPos blockPos) {
+        try {
+            final double px = serverPlayerEntity.getX();
+            final double py = serverPlayerEntity.getY();
+            final double pz = serverPlayerEntity.getZ();
+            final double dx = px - (blockPos.getX() + 0.5D);
+            final double dy = py - (blockPos.getY() + 0.5D);
+            final double dz = pz - (blockPos.getZ() + 0.5D);
+            return dx * dx + dy * dy + dz * dz <= 128.0D * 128.0D;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 }

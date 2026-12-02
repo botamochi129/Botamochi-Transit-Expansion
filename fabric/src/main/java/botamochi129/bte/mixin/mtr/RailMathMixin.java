@@ -174,7 +174,7 @@ public abstract class RailMathMixin implements IRailMathExtra {
     // ── 診断（TEMPORARY: 原因確定後に削除する）─────────────────────
     private static final String DIAG_TAG = "[BTE-DIAG]";
     private static int bte$diagCount = 0;
-    private static final int DIAG_MAX = 6;
+    private static final int DIAG_MAX = 0;
 
     /**
      * {@code RailMath.<init>} がどの経路で BTE データへ到達したかを記録する。
@@ -325,7 +325,10 @@ public abstract class RailMathMixin implements IRailMathExtra {
         this.bte$savedShape = shape;
         this.bte$hasSavedInput = true;
 
-        final ArcCurve curve = new ArcCurve(startPos, startRad, endPos, endRad, verticalRadius, shape);
+        // RailCalculator/ArcCurve expects end heading in forward travel direction (same sense as start).
+        // MTR/BTE rail angles at end are exit-toward-start; flip by 180° for geometry construction only.
+        final double arcEndRad = endRad + Math.PI;
+        final ArcCurve curve = new ArcCurve(startPos, startRad, endPos, arcEndRad, verticalRadius, shape);
         final MtrRailGeometry geometry = curve.toMtrGeometry();
 
         if (geometry == null) {
@@ -345,7 +348,7 @@ public abstract class RailMathMixin implements IRailMathExtra {
 
     // ── 診断（TEMPORARY: 原因確定後に削除する）─────────────────────
     private static int bte$diagFieldCount = 0;
-    private static final int DIAG_FIELD_MAX = 4;
+    private static final int DIAG_FIELD_MAX = 0;
 
     @Unique
     private void bte$diag(int stage) {

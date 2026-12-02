@@ -28,17 +28,22 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * );
  * </pre>
  *
- * <p><b>本家との差分は {@code Angle.fromAngle} → {@link AngleExtra#fromDegrees} だけ</b><br>
- * {@code Angle.fromAngle} は 22.5 度刻みの 16 要素 enum へ必ず丸めるため、
- * これをそのまま使うと MTR は<b>丸めた</b>角度から {@code RailMath} を構築し、
- * BTE の意図した角度と<b>別のカーブ</b>になる。
- * {@link AngleExtra#fromDegrees} は 16 要素に一致すれば実値を返し、
- * 一致しなければ任意角度の phantom {@code Angle}（{@code ordinal = -1}、角度は厳密に保持）
- * を生成して返すので、<b>MTR 本家のソルバに自由角をそのまま渡せる</b>。
- * 角度の丸め<b>以外</b>の MTR の曲線アルゴリズムには一切触れていない。
- * phantom は {@code AngleMixin} が {@code getOpposite}/{@code isParallel}/{@code add}/
- * {@code sub}/{@code getClosest45} をパッチ済みで、{@code EnumHelperRecovery} により
- * 保存・ロード・パケット同期の往復でも消えない。
+ * <p><b>丸めは意図的に MTR 本家任せのままにする</b><br>
+ * {@code Angle.fromAngle} は 22.5 度刻みの 16 要素 enum へ必ず丸める。理論上は
+ * {@link botamochi129.bte.mod.data.AngleExtra#fromDegrees} で任意の厳密角を
+ * phantom {@code Angle} として渡せる（本家ソルバに無改変で通せる）が、
+ * <b>それは採用しない</b>。理由は次の 2 点で、いずれも実測に基づく。
+ * <ul>
+ *   <li>free angle を native 経路に乗せると、MTR の {@code RailMath} bake が
+ *       BTE の {@code ArcCurve} ソルバと<b>別のカーブ</b>になり、
+ *       「本来接続すべき方向と 180 度逆に接続」された。SP/MP どちらでも再現した。</li>
+ *   <li>SP では {@code NATIVE_RAILS} が server/client 共有で native と判定され、
+ *       MP では client 側 {@code NATIVE_RAILS} が空で BTE 注入へ落ちる。
+*   経路が実体で違うため、同一ネットワークで描画が食い違いうる。</li>
+ * </ul>
+ * よって<b>形状の主権は BTE のソルバに置き</b>、MTR native は
+ * 「MTR が 22.5 度グリッド上で自己完結できる端点」のみに限定する。
+ * グリッド判定は {@code StraightNodeBlockEntity#getNativeNodeAxis} 側に置く。
  *
  * <p><b>両端は完全に独立している</b><br>
  * 上式を逆アセンブルすると、返り値の前半は {@code a1} と {@code geo} のみを、

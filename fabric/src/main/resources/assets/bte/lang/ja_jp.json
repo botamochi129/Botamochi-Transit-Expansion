@@ -27,5 +27,11 @@
   "gui.bte.angle_screen.cant_start": "始点",
   "gui.bte.angle_screen.cant_middle": "中間",
   "gui.bte.angle_screen.cant_end": "終点",
-  "gui.bte.angle_screen.cant_clear": "クリア"
+  "gui.bte.angle_screen.cant_clear": "クリア",
+
+  "key.categories.bte.manual": "Botamochi Transit Expansion: 手動運転",
+  "key.bte.reverser.cut": "逆転機: 切",
+  "key.bte.reverser.neutral": "逆転機: 中立",
+  "key.bte.reverser.forward": "逆転機: 前",
+  "key.bte.reverser.reverse": "逆転機: 後"
 }

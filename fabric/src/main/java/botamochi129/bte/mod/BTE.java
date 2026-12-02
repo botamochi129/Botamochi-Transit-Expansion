@@ -2,6 +2,7 @@ package botamochi129.bte.mod;
 
 import botamochi129.bte.mod.packet.PacketRememberRailSpeedLimit;
 import botamochi129.bte.mod.packet.PacketSetCant;
+import botamochi129.bte.mod.packet.PacketSetManualReverser;
 import botamochi129.bte.mod.packet.PacketUpdateStraightNodeAngle;
 import botamochi129.bte.mod.registry.BTERegistry;
 import botamochi129.bte.mod.registry.Blocks;
@@ -20,5 +21,6 @@ public class BTE {
         BTERegistry.registerPacket(PacketUpdateStraightNodeAngle.class, PacketUpdateStraightNodeAngle::new);
         BTERegistry.registerPacket(PacketRememberRailSpeedLimit.class, PacketRememberRailSpeedLimit::new);
         BTERegistry.registerPacket(PacketSetCant.class, PacketSetCant::new);
+        BTERegistry.registerPacket(PacketSetManualReverser.class, PacketSetManualReverser::new);
     }
 }

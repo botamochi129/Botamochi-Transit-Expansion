@@ -38,6 +38,8 @@ public final class NodeGeometry {
         double rX = px - cx, rZ = pz - cz;
         double tangX = -rZ, tangZ = rX;
         double fixTangX = -(fz - cz), fixTangZ = (fx - cx);
+        // Tangents share circle orientation; fixTang aligned with fixed exit means tang at free
+        // points in travel direction (away from fixed). MTR expects exit at free toward fixed, so flip.
         if (fixTangX * dirX + fixTangZ * dirZ >= 0) { tangX = -tangX; tangZ = -tangZ; }
         return normalizeDegrees(Math.toDegrees(Math.atan2(tangZ, tangX)));
     }

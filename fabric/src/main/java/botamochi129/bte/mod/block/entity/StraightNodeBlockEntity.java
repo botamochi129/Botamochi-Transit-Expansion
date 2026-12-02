@@ -141,6 +141,13 @@ public class StraightNodeBlockEntity extends BlockEntityExtension {
     private static int discoveryRuns = 0;
     private static int lastDiscoveryTick = 0;
 
+    /**
+     * 前回走を起動した時の {@code positionsToRail.size()}。
+     * <p>これが現在値と等しければ「レール構成は変わっていない」ので再走査しない。
+     * {@code -1} は未走査（必ず起動させる）。
+     */
+    private static int discoveryLastRailCount = -1;
+
     /** 一時診断: どの経路で登録されたか。0 = 未登録。 */
     private static final int SRC_NONE = 0;
     private static final int SRC_READ = 1;
@@ -444,6 +451,7 @@ public static void sweepNodeState() {
         NODE_STATE.clear();
         NODE_STATE_LAST_SEEN.clear();
         NATIVE_RAILS.clear();
+        NATIVE_RAILS_LAST_SEEN.clear();
     }
 
 // ── MTR ネイティブ解決の台帳 ──────────────────────────────────
@@ -480,6 +488,14 @@ public static void sweepNodeState() {
 private static final java.util.Map<String, java.util.Map<Long, Double>> NATIVE_RAILS =
         new java.util.concurrent.ConcurrentHashMap<>();
 
+/**
+ * {@link #NATIVE_RAILS} の各キーを見た時刻。
+ * {@link #markNativeRail} と {@link #isNativeRail} から更新し、サーバ側スイープで
+ * TTL 切れを落とす。削除済みレールが台帳に残り続けるのを防ぐ。
+ */
+private static final java.util.Map<String, Long> NATIVE_RAILS_LAST_SEEN =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
 /** {@code Position} を {@link #packNodeKey} と同じ規則で long に潰す。 */
 private static long packPosition(Position position) {
     // Position#getX/getY/getZ は long を返すが、pack する添字は int 幅で十分な
@@ -501,6 +517,7 @@ public static void markNativeRail(String key, Position position1, Position posit
     if (axis1 != null) axes.put(packPosition(position1), (double) axis1);
     if (axis2 != null) axes.put(packPosition(position2), (double) axis2);
     NATIVE_RAILS.put(key, axes);
+    NATIVE_RAILS_LAST_SEEN.put(key, System.currentTimeMillis());
 }
 
 /**
@@ -529,6 +546,7 @@ public static boolean isNativeRail(Position position1, Position position2) {
     if (position1 == null || position2 == null) return false;
     final java.util.Map<Long, Double> axes = NATIVE_RAILS.get(railMathKey(position1, position2));
     if (axes == null) return false;
+    NATIVE_RAILS_LAST_SEEN.put(railMathKey(position1, position2), System.currentTimeMillis());
 
     if (!bte$nativeEndStillValid(position1, axes)) return false;
     return bte$nativeEndStillValid(position2, axes);
@@ -550,34 +568,48 @@ private static boolean bte$nativeEndStillValid(Position position, java.util.Map<
 }
 
     /**
-     * {@code Rail.getAngles} で BTE ノードの生軸をそのまま MTR に渡してよいか
-     *（＝offset が全てゼロで、bound な BTE ノードか）。
-     *
-     * <p><b>角度の丸めを考えなくてよい理由</b><br>
-     * MTR の {@code Angle} は本来 16 要素の enum で、{@code Angle.fromAngle(float)} は
-     * 22.5 度刻みに必ず丸める。しかし BTE の {@code AngleMixin} は
-     * {@link botamochi129.bte.mod.data.AngleExtra#fromDegrees(double)} を通じて
-     * 16 要素に一致しない任意角度の phantom {@code Angle}（{@code ordinal = -1}、
-     * {@code angleDegrees} を厳密に保持、{@code angleRadians/sin/cos/tan/halfTan} も再計算）
-     * を生成できる。したがって<b>MTR のソルバには正確な自由角を直接渡せる</b>。
-     * 「MTR は丸めてしまう = 別のカーブになる」という理由でのグリッド判定は行わない。
-     *
-     * <p>残る制約は offset のみ。{@code RailMath} の端点座標は {@code Position}（整数）であり
-     * {@code double} を受け取る公開入口が無いので、小数座標だけは MTR ネイティブに載せられない。
-     * そのため offset が非ゼロの端は MTR 本家の値に任せ、BTE の in-place 注入に一本化する。
-     */
+ * {@code Rail.getAngles} で BTE ノードの生軸をそのまま MTR に渡してよいか
+ *（＝軸が 22.5 度グリッド上で、offset が全てゼロで、bound な BTE ノードか）。
+ *
+ * <p><b>グリッド判定を敷く理由（実測に基づく）</b><br>
+ * MTR の {@code Angle} は 16 要素の enum で、{@code Angle.fromAngle(float)} は
+ * 22.5 度刻みに必ず丸める。理論上は {@code AngleMixin} の phantom 機構
+ * （{@code AngleExtra#fromDegrees} → {@code ordinal = -1} の任意角インスタンス）
+ * で厳密角を MTR 本家のソルバに無改変で渡せる。
+ * <b>しかし実測でこれを採ると free angle のレールが「本来接続すべき方向とは
+ * 180 度逆」に接続された</b>（SP/MP 双方で再現）。MTR の bake と
+ * BTE の {@code ArcCurve} ソルバが別のカーブになるためで、
+ * 「両者が一致する」保証は理論上の演算一致からは導けない。
+ *
+ * <p>したがって<b>形状の主権は BTE のソルバに置く</b>。MTR native は
+ * 「MTR が 22.5 度グリッド上で自己完結できる端点」のみに限定し、
+ * グリッド外の free angle と offset 非ゼロは BTE の in-place 注入へ一本化する。
+ * これにより SP/MP どちらも同じ経路（注入）で描画される。
+ *
+ * <p>残る制約は offset。{@code RailMath} の端点座標は {@code Position}（整数）で
+ * {@code double} を受け取る公開入口が無いため、小数座標だけは MTR ネイティブに載せられない。
+ */
     public static boolean getNativeNodeAxis(BlockPos pos, double[] out) {
         if (pos == null || out == null || out.length < 4) return false;
         final long k = packNodeKey(pos.getX(), pos.getY(), pos.getZ());
         final double[] v = NODE_STATE.get(k);
         if (v == null || v.length < 5 || v[4] == 0) return false;
         if (v[1] != 0.0 || v[2] != 0.0 || v[3] != 0.0) return false;
+        // ★ 軸が 22.5 度グリッド外では MTR の bake と BTE のソルバが別のカーブになる
+        if (!isOnMtrAngleGrid(v[0])) return false;
         out[0] = v[0];
         out[1] = v[1];
         out[2] = v[2];
         out[3] = v[3];
         NODE_STATE_LAST_SEEN.put(k, System.currentTimeMillis());
         return true;
+    }
+
+    /** MTR の {@code Angle} が自己完結できる角度（22.5 度の倍数）か。 */
+    public static boolean isOnMtrAngleGrid(double degrees) {
+        if (!Double.isFinite(degrees)) return false;
+        final double q = degrees / 22.5D;
+        return Math.abs(q - Math.rint(q)) <= 1e-6;
     }
 
     /**
@@ -698,6 +730,7 @@ public static boolean hasNodeState(BlockPos pos) {
         discoveryWorld = null;
         discoveryRuns = 0;
         lastDiscoveryTick = 0;
+        discoveryLastRailCount = -1;
         CantRegistry.clear();
     }
 
@@ -725,15 +758,25 @@ public static boolean hasNodeState(BlockPos pos) {
         }
 
         if (discoveryCursor == null) {
-            // 走査中は回さない。完了後に一定間隔で再開する。
-            if (discoveryRuns > 0 && serverTickCount - lastDiscoveryTick < DISCOVERY_INTERVAL) return;
             Data data = LoaderImpl.getDataForWorld(world);
             if (data == null) return; // MTR の Data は未準備。次の tick で再試行する
             if (data.positionsToRail == null || data.positionsToRail.isEmpty()) return;
+
+            // ★ 走査は「レール構成が変わった時」だけ起動する。
+            //   旧実装は DISCOVERY_INTERVAL ごとに positionsToRail の先頭から全件を
+            //   永久に再走査し、各位置へ getBlockEntity を掛けていた。
+            //   TRACKED への put は新規キーだけなので、一度走査すれば全 BTE ノードは
+            //   登録済みになり、再走査しても何も増えない＝純粋に無駄な負荷だった。
+            //   したがって「前回走査時の総レール数と現在値が違う」＝レール追加/削除が
+            //   あった時だけ再走査する。
+            final int railCount = data.positionsToRail.size();
+            if (discoveryRuns > 0 && discoveryLastRailCount == railCount) return;
+
             // ★ keySet() のコピーを作らずビューをそのまま反復する（総レール数分の配列確保を避ける）
             discoveryCursor = data.positionsToRail.keySet().iterator();
             discoveryWorld = world;
             lastDiscoveryTick = serverTickCount;
+            discoveryLastRailCount = railCount;
             discoveryRuns++;
         }
 
@@ -760,6 +803,7 @@ public static boolean hasNodeState(BlockPos pos) {
     public static void serverTick(World world) {
         serverTickCount++;
         discoveryTick(world);
+        serverSweep(world);
         if (TRACKED.isEmpty()) return;
 
         // MTR は自前のデータ保存で Rail 実体を作り直すため、そのたびに上書きが消える。
@@ -769,6 +813,54 @@ public static boolean hasNodeState(BlockPos pos) {
         //   同じノードを同じ tick で 2 回更新するだけだった。TRACKED を 1 回走れば足りる。
         if (serverTickCount % REFRESH_INTERVAL == 0) {
             drain();
+        }
+    }
+
+    /**
+     * サーバ側で静的に溜まったマップを TTL で回収する。
+     *
+     * <p><b>これが無いと専用サーバのメモリが単調増加する</b>。
+     * {@link #sweepNodeState()} は {@code RenderRailsMixin}（クライアント描画
+     * ループ）からしか呼ばれていなかったため、専用サーバでは
+     * {@code NODE_STATE} / {@code NODE_STATE_LAST_SEEN} /
+     * {@code RAIL_MATH_DATA_MAP} / {@code RAIL_MATH_LAST_SEEN} /
+     * {@code NATIVE_RAILS} が削除済みノード分だけ永久に残り続けた。
+     *
+     * <p>{@link #markLiveRailMath} で mark されたキーは最近更新されたので生き残り、
+     * そうでない（描画パス等からの publish だけだった）キーだけが落ちる。
+     */
+    private static void serverSweep(World world) {
+        // 走査自体がコストなので低頻度に留める
+        if (serverTickCount % (REFRESH_INTERVAL * 64) != 0) return;
+        sweepNodeState();
+        sweepRailMathData();
+        sweepNativeRails();
+    }
+
+    /** {@link #RAIL_MATH_DATA_MAP} と {@link #RAIL_MATH_LAST_SEEN} から未更新キーを落とす。 */
+    private static void sweepRailMathData() {
+        final long cutoff = System.currentTimeMillis() - ENTRY_TTL_MILLIS;
+        for (java.util.Iterator<String> it = RAIL_MATH_DATA_MAP.keySet().iterator(); it.hasNext(); ) {
+            final String key = it.next();
+            final Long seen = RAIL_MATH_LAST_SEEN.get(key);
+            if (seen == null || seen < cutoff) {
+                it.remove();
+                RAIL_MATH_LAST_SEEN.remove(key);
+            }
+        }
+        RAIL_MATH_LAST_SEEN.keySet().retainAll(RAIL_MATH_DATA_MAP.keySet());
+    }
+
+    /** {@link #NATIVE_RAILS} から TTL 切れ（= 存在しない端点対）を落とす。 */
+    private static void sweepNativeRails() {
+        final long cutoff = System.currentTimeMillis() - ENTRY_TTL_MILLIS;
+        for (java.util.Iterator<String> it = NATIVE_RAILS.keySet().iterator(); it.hasNext(); ) {
+            final String key = it.next();
+            final Long seen = NATIVE_RAILS_LAST_SEEN.get(key);
+            if (seen == null || seen < cutoff) {
+                it.remove();
+                NATIVE_RAILS_LAST_SEEN.remove(key);
+            }
         }
     }
 
@@ -870,6 +962,10 @@ public static boolean hasNodeState(BlockPos pos) {
             }
 
             // ★ 動的に最適な出口を選択 (軸から +0° か +180° かを決める)
+            //   MTR の規約: position1 の角度は position1→position2 を向き、
+            //   position2 の角度は position2→position1 を向く。したがって対向ノード側は
+            //   逆向きの bearing で ±180 を選ぶ。これは正しい実装であり、
+            //   両方を同じ bearing に揃えると 180 度反転する（実測済み）。
             double selfExit = NodeGeometry.chooseBestExit(selfAxis,
                     Math.toDegrees(Math.atan2(otherPos.getZ() - nodePos.getZ(), otherPos.getX() - nodePos.getX())));
             double otherExit = NodeGeometry.chooseBestExit(otherAxis,
@@ -887,6 +983,23 @@ public static boolean hasNodeState(BlockPos pos) {
             Vector endVec = new Vector(
                     otherPos.getX() + otherOffX, otherPos.getY() + otherOffY, otherPos.getZ() + otherOffZ
             );
+
+            // ★ 無変化ならこの先の曲線注入と記述子書込を丸ごとスキップする。
+            //   drain() は 4 tick 周期で TRACKED 全件を走るので、ここで
+            //   ArcCurve の生成を毎回走らせていたのが「数時間後に CPU が跳ね上がる」
+            //   主因だった。RAIL_MATH_DATA_MAP に同じ内容が入っていれば注入は最新なので
+            //   何もしなくてよい。角度上書きは map への代入だけなので常に publish する。
+            if (bte$railAlreadyPublished(railMathKey, startVec, endVec, startRad, endRad,
+                    verticalRadius, shape, nodePos, otherPos)
+                    && !isNativeRail(nodePos, otherPos)) {
+                // 記述子が既に同じ内容で、かつ MTR ネイティブに委ねる状態でも
+                // ない = 注入すべき内容が最新。角度上書きだけ更新して次へ。
+                if (((Object) rail) instanceof RailAngleOverride angleOverride) {
+                    angleOverride.bte$setAngleOverride(nodePos, selfExit);
+                    angleOverride.bte$setAngleOverride(otherPos, otherExit);
+                }
+                continue;
+            }
 
             if (rail.railMath instanceof IRailMathExtra mathExtra) {
                 // ★ 描画側（RenderRailsMixin / RailMathMixin#bte$capturePositions）と
@@ -940,6 +1053,23 @@ public static boolean hasNodeState(BlockPos pos) {
                 && d[8] == verticalRadius && (int) d[9] == shape.ordinal()
                 && d[10] == nodePos.getX() && d[11] == nodePos.getZ()
                 && d[12] == otherPos.getX() && d[13] == otherPos.getZ();
+    }
+
+    /**
+     * この {@link Rail} のMLE端子点対について、保存済み記述子と native 判定が
+     * どちらも「前回publishした内容と一致し、まだ注入が必要か」を返す。
+     *
+     * <p>{@code drain()} は 4 tick 周期で {@code TRACKED} 全件を走るので、
+     * ここで無変化レールの曲線注入（{@code ArcCurve} 生成）を丸ごとスキップする。
+     * 角度上書き（{@code bte$setAngleOverride}）は内部 map への代入だけなので
+     * 常に publish し、判定対象から外す。
+     */
+    private static boolean bte$railAlreadyPublished(
+            String railMathKey, Vector startVec, Vector endVec, double startRad, double endRad,
+            double verticalRadius, Rail.Shape shape, Position nodePos, Position otherPos
+    ) {
+        return bte$matchesCurveData(RAIL_MATH_DATA_MAP.get(railMathKey),
+                startVec, endVec, startRad, endRad, verticalRadius, shape, nodePos, otherPos);
     }
 
     public void unbind() {
@@ -1018,19 +1148,14 @@ public static boolean hasNodeState(BlockPos pos) {
         }
 
         // カント: NBT が唯一の供給点。消えたレールは索引からも消して食い違いを防ぐ。
-        final java.util.Set<String> previousCantRails = new java.util.HashSet<>(cantProfiles.keySet());
+        // Cant NBT is the source of truth. Reconcile through CantRegistry so one BE's
+        // reload/remove does not drop another BE's valid cant entry for the same rail.
+        final java.util.Map<String, CantProfile> previousCantProfiles = new java.util.HashMap<>(cantProfiles);
         cantProfiles.clear();
         if (tag.contains(KEY_CANT_PROFILES)) {
             decodeCantProfiles(tag.getString(KEY_CANT_PROFILES));
         }
-        for (String railHexId : previousCantRails) {
-            if (!cantProfiles.containsKey(railHexId)) {
-                CantRegistry.remove(railHexId);
-            }
-        }
-        for (Map.Entry<String, CantProfile> entry : cantProfiles.entrySet()) {
-            CantRegistry.put(entry.getKey(), entry.getValue());
-        }
+        CantRegistry.reconcileNode(this, previousCantProfiles, cantProfiles);
 
         this.needsInitialUpdate = true;
         // ★ tick() は呼ばれないため、ここでサーバティックへの反映予約を登録する
@@ -1135,11 +1260,17 @@ public static boolean hasNodeState(BlockPos pos) {
         if (railHexId == null || railHexId.isEmpty()) return;
         if (profile == null || profile.isNone()) {
             cantProfiles.remove(railHexId);
-            CantRegistry.remove(railHexId);
+            CantRegistry.remove(this, railHexId);
         } else {
             cantProfiles.put(railHexId, profile);
-            CantRegistry.put(railHexId, profile);
+            CantRegistry.put(this, railHexId, profile);
         }
+    }
+
+    @Override
+    public void markRemoved2() {
+        CantRegistry.removeNode(this);
+        super.markRemoved2();
     }
 
     /** @return 設定されたカント。未設定なら {@code null}。 */

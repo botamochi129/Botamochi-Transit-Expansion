@@ -256,7 +256,7 @@ public abstract class RenderRailsMixin {
     // (nodePos, live|cached, angleDeg, offX/Z) の4項目に絞る。
     private static final String DIAG_TAG = "[BTE-DIAG]";
     private static int bte$diagCount = 0;
-    private static final int DIAG_MAX = 6;
+    private static final int DIAG_MAX = 0;
 
     @Unique
     private static void bte$diagNode(BlockPos p1, boolean live1, double[] st1,

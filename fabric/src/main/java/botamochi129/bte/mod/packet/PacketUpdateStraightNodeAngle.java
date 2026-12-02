@@ -51,8 +51,9 @@ public class PacketUpdateStraightNodeAngle extends PacketHandler {
 
         minecraftServer.execute(() -> {
             World world = serverPlayerEntity.getEntityWorld();
-
-            if (!Init.isChunkLoaded(world, blockPos)) return;
+            if (world == null || !Init.isChunkLoaded(world, blockPos)) return;
+            if (!hasEditPermission(serverPlayerEntity)) return;
+            if (!isWithinEditDistance(serverPlayerEntity, blockPos)) return;
 
             BlockState state = world.getBlockState(blockPos);
             if (!(state.getBlock().data instanceof StraightNodeBlock)) return;
@@ -68,7 +69,7 @@ public class PacketUpdateStraightNodeAngle extends PacketHandler {
                     be.unbind();
                     needsUpdate = true;
                 }
-            } else {
+            } else if (Double.isFinite(angle)) {
                 if (!be.isBound() || Math.abs(be.getAngleDegrees() - angle) > 0.001) {
                     be.bind(angle);
                     needsUpdate = true;
@@ -77,9 +78,10 @@ public class PacketUpdateStraightNodeAngle extends PacketHandler {
 
             // 2. オフセットの適用
             // ※ StraightNodeBlockEntity に getOffsetX/Y/Z, setOffset メソッドが必要です
-            if (Math.abs(be.getOffsetX() - offsetX) > 0.001 ||
-                    Math.abs(be.getOffsetY() - offsetY) > 0.001 ||
-                    Math.abs(be.getOffsetZ() - offsetZ) > 0.001) {
+            if (Double.isFinite(offsetX) && Double.isFinite(offsetY) && Double.isFinite(offsetZ)
+                    && (Math.abs(be.getOffsetX() - offsetX) > 0.001
+                    || Math.abs(be.getOffsetY() - offsetY) > 0.001
+                    || Math.abs(be.getOffsetZ() - offsetZ) > 0.001)) {
 
                 be.setOffset(offsetX, offsetY, offsetZ);
                 needsUpdate = true;
@@ -93,5 +95,28 @@ public class PacketUpdateStraightNodeAngle extends PacketHandler {
                 be.markDirty2();
             }
         });
+    }
+
+
+    private static boolean hasEditPermission(ServerPlayerEntity serverPlayerEntity) {
+        try {
+            return serverPlayerEntity.hasPermissionLevel(2);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isWithinEditDistance(ServerPlayerEntity serverPlayerEntity, BlockPos blockPos) {
+        try {
+            final double px = serverPlayerEntity.getX();
+            final double py = serverPlayerEntity.getY();
+            final double pz = serverPlayerEntity.getZ();
+            final double dx = px - (blockPos.getX() + 0.5D);
+            final double dy = py - (blockPos.getY() + 0.5D);
+            final double dz = pz - (blockPos.getZ() + 0.5D);
+            return dx * dx + dy * dy + dz * dz <= 128.0D * 128.0D;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 }
